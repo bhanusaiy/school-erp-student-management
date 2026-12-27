@@ -5,7 +5,9 @@ import {
     getAllStudents,
     addStudent,
     updateStudent,
-    deleteStudent
+    deleteStudent,
+    bulkUploadStudents,
+    getNextAdmissionNumber
 } from "./services/studentServices";
 
 import "./App.css";
@@ -39,11 +41,28 @@ function App() {
     const [editingId, setEditingId] = useState(null);
     const [search, setSearch] = useState("");
     const [showForm, setShowForm] = useState(false);
+
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
+
     const [error, setError] = useState("");
     const [pageError, setPageError] = useState("");
-    const [successMessage, setSuccessMessage] = useState("");
+
+    const [fieldErrors, setFieldErrors] = useState({});
+    const [touched, setTouched] = useState({});
+
+    const [toast, setToast] = useState({
+        message: "",
+        type: ""
+    });
+
+    const showToast = (message, type = "success") => {
+        setToast({ message, type });
+
+        setTimeout(() => {
+            setToast({ message: "", type: "" });
+        }, 3000);
+    };
 
     const fetchStudents = useCallback(async () => {
         try {
@@ -53,10 +72,7 @@ function App() {
             const response = await getAllStudents();
             setStudents(response.data);
         } catch (err) {
-            setPageError(
-                err.response?.data?.message ||
-                "Unable to load student records. Please try again."
-            );
+            setPageError("Unable to load students");
         } finally {
             setLoading(false);
         }
@@ -66,15 +82,86 @@ function App() {
         fetchStudents();
     }, [fetchStudents]);
 
+    const validateField = (name, value) => {
+        const trimmedValue = String(value || "").trim();
+
+        if (!trimmedValue) {
+            if (editingId) {
+                return "";
+            }
+
+            return `${
+                fields.find(([fieldName]) => fieldName === name)?.[1] || "Gender"
+            } is required`;
+        }
+
+        if (name === "admission_number") {
+            if (!/^[0-9]{4}$/.test(trimmedValue)) {
+                return "Admission number must contain exactly 4 digits";
+            }
+
+            const duplicate = students.some(
+                (student) =>
+                    String(student.admission_number || "").trim() === trimmedValue &&
+                    student.id !== editingId
+            );
+
+            if (duplicate) {
+                return "Admission number already exists";
+            }
+        }
+
+        if (
+            name === "parent_mobile" &&
+            !/^[0-9]{10}$/.test(trimmedValue)
+        ) {
+            return "Enter exactly 10 digits";
+        }
+
+        return "";
+    };
+const handleBulkUpload = async (e) => {
+    const file = e.target.files[0];
+
+    if (!file) return;
+
+    try {
+        const response = await bulkUploadStudents(file);
+
+        alert(
+            `Upload completed!\nInserted: ${response.data.inserted}\nSkipped: ${response.data.skipped}`
+        );
+
+        console.log("Upload result:", response.data);
+
+        await fetchStudents();
+
+    } catch (error) {
+        console.log("BULK UPLOAD ERROR:", error);
+
+        console.log("SERVER RESPONSE:", error.response?.data);
+
+        alert(
+            error.response?.data?.message ||
+            error.response?.data?.error ||
+            error.message ||
+            "Bulk upload failed"
+        );
+    }
+
+    e.target.value = "";
+};
+
     const resetForm = () => {
-        setForm({ ...initialForm });
+        setForm(initialForm);
         setEditingId(null);
         setError("");
+        setFieldErrors({});
+        setTouched({});
     };
 
     const openAddForm = () => {
         resetForm();
-        setSuccessMessage("");
         setShowForm(true);
     };
 
@@ -84,83 +171,136 @@ function App() {
     };
 
     const handleChange = (e) => {
-        const { name, value } = e.target;
+        const { name } = e.target;
+        let { value } = e.target;
+        
+        if (name === "admission_number") {
+            value = value.replace(/\D/g, "").slice(0, 4);
+        }
 
         setForm((previousForm) => ({
             ...previousForm,
             [name]: value
         }));
-    };
 
-    const handleMobileChange = (e) => {
-        const digitsOnly = e.target.value.replace(/\D/g, "");
-
-        if (digitsOnly.length <= 10) {
-            setForm((previousForm) => ({
-                ...previousForm,
-                parent_mobile: digitsOnly
+        if (touched[name] || fieldErrors[name]) {
+            setFieldErrors((previousErrors) => ({
+                ...previousErrors,
+                [name]: validateField(name, value)
             }));
         }
     };
 
+    const handleBlur = (e) => {
+        const { name, value } = e.target;
+
+        setTouched((previousTouched) => ({
+            ...previousTouched,
+            [name]: true
+        }));
+
+        setFieldErrors((previousErrors) => ({
+            ...previousErrors,
+            [name]: validateField(name, value)
+        }));
+    };
+
+    const handleMobileChange = (e) => {
+        const digitsOnly = e.target.value.replace(/\D/g, "").slice(0, 10);
+
+        setForm((previousForm) => ({
+            ...previousForm,
+            parent_mobile: digitsOnly
+        }));
+
+        if (touched.parent_mobile || fieldErrors.parent_mobile) {
+            setFieldErrors((previousErrors) => ({
+                ...previousErrors,
+                parent_mobile: validateField("parent_mobile", digitsOnly)
+            }));
+        }
+    };
+    const generateAdmissionNumber = async () => {
+    try {
+        const response = await getNextAdmissionNumber();
+
+        setForm(prev => ({
+            ...prev,
+            admission_number: response.data.admission_number
+        }));
+
+    } catch (error) {
+        showToast("Unable to generate admission number", "error");
+    }
+};
+
     const validateForm = () => {
-        if (!/^[0-9]{10}$/.test(form.parent_mobile)) {
-            return "Parent mobile number must contain exactly 10 digits.";
-        }
+        const errors = {};
 
-        if (!form.admission_number.trim()) {
-            return "Admission number is required.";
-        }
+        fields.forEach(([name]) => {
+            errors[name] = validateField(name, form[name]);
+        });
 
-        if (!form.student_name.trim()) {
-            return "Student name is required.";
-        }
+        errors.gender = validateField("gender", form.gender);
 
-        return "";
+        const allFieldNames = [
+            ...fields.map(([name]) => name),
+            "gender"
+        ];
+
+        setTouched(
+            Object.fromEntries(
+                allFieldNames.map((name) => [name, true])
+            )
+        );
+
+        setFieldErrors(errors);
+
+        return !Object.values(errors).some(Boolean);
     };
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-
         setError("");
-        setSuccessMessage("");
 
-        const validationError = validateForm();
-
-        if (validationError) {
-            setError(validationError);
+        if (!validateForm()) {
             return;
         }
 
         try {
             setSaving(true);
 
-            const studentData = {
-                ...form,
-                admission_number: form.admission_number.trim(),
-                student_name: form.student_name.trim(),
-                parent_name: form.parent_name.trim(),
-                class_name: form.class_name.trim(),
-                section: form.section.trim(),
-                address: form.address.trim()
-            };
-
-            if (editingId !== null) {
-                await updateStudent(editingId, studentData);
-                setSuccessMessage("Student updated successfully.");
+            if (editingId) {
+                await updateStudent(editingId, form);
+                showToast("Student updated successfully!");
             } else {
-                await addStudent(studentData);
-                setSuccessMessage("Student added successfully.");
+                await addStudent(form);
+                showToast("Student added successfully!");
             }
 
             closeForm();
             await fetchStudents();
 
         } catch (err) {
-            setError(
-                err.response?.data?.message ||
-                "Unable to save student details. Please try again."
-            );
+            const message =
+                err.response?.data?.message || "Something went wrong";
+
+            if (
+                message.toLowerCase().includes("admission") ||
+                message.toLowerCase().includes("duplicate")
+            ) {
+                setFieldErrors((previousErrors) => ({
+                    ...previousErrors,
+                    admission_number: "Admission number already exists"
+                }));
+
+                setTouched((previousTouched) => ({
+                    ...previousTouched,
+                    admission_number: true
+                }));
+            } else {
+                showToast(message, "error");
+            }
         } finally {
             setSaving(false);
         }
@@ -182,60 +322,59 @@ function App() {
         });
 
         setEditingId(student.id);
+        setFieldErrors({});
+        setTouched({});
         setError("");
-        setSuccessMessage("");
         setShowForm(true);
     };
 
     const handleDelete = async (id) => {
-        const confirmed = window.confirm(
+        const confirmDelete = window.confirm(
             "Are you sure you want to delete this student?"
         );
 
-        if (!confirmed) return;
+        if (!confirmDelete) return;
 
         try {
-            setPageError("");
-            setSuccessMessage("");
-
             await deleteStudent(id);
-
-            setSuccessMessage("Student deleted successfully.");
+            showToast("Student deleted successfully!");
             await fetchStudents();
-
         } catch (err) {
-            setPageError(
-                err.response?.data?.message ||
-                "Unable to delete student. Please try again."
-            );
+            showToast("Unable to delete student", "error");
         }
     };
 
     const filteredStudents = students.filter((student) => {
         const query = search.trim().toLowerCase();
 
-        const studentName = (student.student_name || "").toLowerCase();
-        const admissionNumber =
-            (student.admission_number || "").toLowerCase();
-
         return (
-            studentName.includes(query) ||
-            admissionNumber.includes(query)
+            (student.student_name || "").toLowerCase().includes(query) ||
+            (student.admission_number || "").toLowerCase().includes(query)
         );
     });
 
+    const getFieldClass = (name) =>
+        fieldErrors[name] ? "invalid" : "";
+
     return (
         <div className="container">
+
+            {toast.message && (
+                <div className={`toast ${toast.type}`}>
+                    <span>
+                        {toast.type === "success" ? "✓" : "!"}
+                    </span>
+                    {toast.message}
+                </div>
+            )}
+
             <header>
                 <div>
                     <h1>School ERP</h1>
                     <p>Student Management System</p>
                 </div>
 
-                <button
-                    className="add-btn"
-                    onClick={openAddForm}
-                >
+                <button className="add-btn" onClick={openAddForm}>
                     + Add Student
                 </button>
             </header>
@@ -247,28 +386,19 @@ function App() {
                 </div>
             </section>
 
-            {successMessage && (
-                <p className="success">{successMessage}</p>
-            )}
-
             {pageError && (
                 <p className="error">{pageError}</p>
             )}
 
             {showForm && (
-                <div
-                    className="modal-overlay"
-                    onClick={closeForm}
-                >
+                <div className="modal-overlay" onClick={closeForm}>
                     <section
                         className="modal-content"
                         onClick={(e) => e.stopPropagation()}
                     >
                         <div className="modal-header">
                             <h2>
-                                {editingId !== null
-                                    ? "Edit Student"
-                                    : "Add New Student"}
+                                {editingId ? "Edit Student" : "Add New Student"}
                             </h2>
 
                             <button
@@ -281,25 +411,23 @@ function App() {
                             </button>
                         </div>
 
-                        <form onSubmit={handleSubmit}>
+                        <form onSubmit={handleSubmit} noValidate>
                             <div className="form-grid">
+
                                 {fields.map(([name, label]) => (
                                     <div className="field" key={name}>
-                                        <label htmlFor={name}>
-                                            {label} *
-                                        </label>
+                                        <label>{label} *</label>
 
                                         {name === "address" ? (
                                             <textarea
-                                                id={name}
                                                 name={name}
                                                 value={form[name]}
                                                 onChange={handleChange}
-                                                required
+                                                onBlur={handleBlur}
+                                                className={getFieldClass(name)}
                                             />
                                         ) : (
                                             <input
-                                                id={name}
                                                 type={
                                                     name === "date_of_birth"
                                                         ? "date"
@@ -314,53 +442,72 @@ function App() {
                                                         ? handleMobileChange
                                                         : handleChange
                                                 }
+                                                onBlur={handleBlur}
+                                                className={getFieldClass(name)}
                                                 maxLength={
-                                                    name === "parent_mobile"
-                                                        ? 10
-                                                        : undefined
-                                                }
-                                                minLength={
-                                                    name === "parent_mobile"
-                                                        ? 10
-                                                        : undefined
-                                                }
-                                                pattern={
-                                                    name === "parent_mobile"
-                                                        ? "[0-9]{10}"
-                                                        : undefined
-                                                }
-                                                placeholder={
-                                                    name === "parent_mobile"
-                                                        ? "Enter 10-digit mobile number"
-                                                        : ""
+                                                    name === "admission_number"
+                                                        ? 4
+                                                        : name === "parent_mobile"
+                                                            ? 10
+                                                            : undefined
                                                 }
                                                 inputMode={
+                                                    name === "admission_number" ||
                                                     name === "parent_mobile"
                                                         ? "numeric"
                                                         : undefined
                                                 }
-                                                required
+                                                placeholder={
+                                                    name === "admission_number"
+                                                        ? "Enter 4-digit admission number"
+                                                        : name === "parent_mobile"
+                                                            ? "Enter 10-digit mobile number"
+                                                            : ""
+                                                }
                                             />
+                                        )}
+
+                                        {fieldErrors[name] && (
+                                            <small className="field-error">
+                                                {fieldErrors[name]}
+                                            </small>
                                         )}
                                     </div>
                                 ))}
 
                                 <div className="field">
-                                    <label htmlFor="gender">Gender *</label>
+                                    <label>Gender *</label>
 
                                     <select
-                                        id="gender"
                                         name="gender"
                                         value={form.gender}
                                         onChange={handleChange}
-                                        required
+                                        onBlur={handleBlur}
+                                        className={getFieldClass("gender")}
                                     >
                                         <option value="">Select Gender</option>
                                         <option value="Male">Male</option>
                                         <option value="Female">Female</option>
                                         <option value="Other">Other</option>
                                     </select>
+                                   <label className="upload-button">
+                                     <input
+        type="file"
+        accept=".xlsx,.csv"
+        onChange={handleBulkUpload}
+        hidden
+    />
+    Upload Students
+</label>
+
+   
+                                    {fieldErrors.gender && (
+                                        <small className="field-error">
+                                            {fieldErrors.gender}
+                                        </small>
+                                    )}
                                 </div>
+
                             </div>
 
                             {error && (
@@ -372,18 +519,14 @@ function App() {
                                     type="button"
                                     className="cancel-btn"
                                     onClick={closeForm}
-                                    disabled={saving}
                                 >
                                     Cancel
                                 </button>
 
-                                <button
-                                    type="submit"
-                                    disabled={saving}
-                                >
+                                <button type="submit" disabled={saving}>
                                     {saving
                                         ? "Saving..."
-                                        : editingId !== null
+                                        : editingId
                                             ? "Update Student"
                                             : "Save Student"}
                                 </button>
@@ -439,7 +582,6 @@ function App() {
                                         <td>{student.section}</td>
                                         <td>{student.parent_name}</td>
                                         <td>{student.parent_mobile}</td>
-
                                         <td>
                                             <button
                                                 onClick={() => handleEdit(student)}
@@ -459,13 +601,8 @@ function App() {
 
                                 {filteredStudents.length === 0 && (
                                     <tr>
-                                        <td
-                                            colSpan="9"
-                                            className="empty-message"
-                                        >
-                                            {search
-                                                ? "No matching students found"
-                                                : "No students available"}
+                                        <td colSpan="9" className="empty-message">
+                                            No students found
                                         </td>
                                     </tr>
                                 )}

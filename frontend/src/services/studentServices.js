@@ -17,3 +17,13 @@ export const updateStudent = (id, data) => {
 export const deleteStudent = (id) => {
     return axios.delete(`${API}/${id}`);
 };
+export const bulkUploadStudents = (file) => {
+    const formData = new FormData();
+
+    formData.append("file", file);
+
+    return axios.post(`${API}/bulk-upload`, formData);
+};
+export const getNextAdmissionNumber = () => {
+    return axios.get(`${API}/next-admission-number`);
+};
